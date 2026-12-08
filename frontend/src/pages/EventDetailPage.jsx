@@ -252,6 +252,17 @@ export default function EventDetailPage() {
     }
   }
 
+  // Une ligne « Prénom Nom » par membre ayant ≥ 1 affectation (bar ou poste custom)
+  const handleCopyNames = async () => {
+    const ids = new Set(assignments.map((a) => a.membre_id))
+    const names = members
+      .filter((m) => ids.has(m.id))
+      .map((m) => `${m.prenom} ${m.nom}`)
+      .sort((a, b) => a.localeCompare(b, 'fr'))
+    await navigator.clipboard.writeText(names.join('\n'))
+    toast.success(`${names.length} nom${names.length > 1 ? 's' : ''} copié${names.length > 1 ? 's' : ''}`)
+  }
+
   // Warnings W1-W8 recalculés en continu (restent justes après édition manuelle)
   const liveWarnings = useMemo(
     () =>
@@ -395,6 +406,16 @@ export default function EventDetailPage() {
                 {pngCopied ? 'Copié !' : copyingPng ? 'Copie…' : 'Copier'}
               </button>
             )}
+            <button
+              onClick={handleCopyNames}
+              className="event-secondary"
+              disabled={assignments.length === 0}
+              title="Copier la liste des membres staffés"
+              style={{ ...actionBtnStyle('var(--bg-high)', 'var(--text-secondary)', '1px solid var(--border)'), opacity: assignments.length === 0 ? 0.5 : 1, cursor: assignments.length === 0 ? 'not-allowed' : 'pointer' }}
+            >
+              <IconCopy size={13} stroke={1.5} />
+              Copier noms
+            </button>
             <button
               onClick={() => setShowLogoPicker(true)}
               className="event-secondary"

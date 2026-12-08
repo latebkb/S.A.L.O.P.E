@@ -276,3 +276,51 @@
   padding-left: 10px;
   font-size: 10.5px;
 }
+
+/* Grille planning : colonne noms ajustée au plus long nom, le reste va aux créneaux */
+.planning-table.planning-grid thead th:first-child {
+  min-width: 0;
+  width: 1%;
+  padding-right: 14px;
+}
+.planning-table.planning-grid tbody td:first-child {
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------ */
+/* Variante « compact » : grilles à beaucoup de créneaux (> 6),        */
+/* cases resserrées pour que toute la nuit tienne à l'écran.           */
+/* ------------------------------------------------------------------ */
+.planning-table.compact thead th {
+  padding: 8px 4px;
+  font-size: 12px;
+  line-height: 1.25;
+}
+.planning-table.compact thead th:first-child {
+  padding-left: 10px;
+}
+.planning-table.compact tbody td {
+  padding: 6px 4px;
+  font-size: 12px;
+}
+.planning-table.compact tbody td:first-child {
+  font-size: 13px;
+  padding-left: 10px;
+  white-space: nowrap;
+}
+.planning-table.compact .cell-staff,
+.planning-table.compact .cell-respo,
+.planning-table.compact .cell-custom {
+  font-size: 12px;
+}
+.planning-table.compact tfoot td {
+  padding: 8px 4px;
+  font-size: 13px;
+}
+.planning-table.compact tfoot td:first-child {
+  padding-left: 10px;
+  font-size: 12px;
+}
+.planning-table.compact .col-hours {
+  font-size: 12px;
+}
