@@ -351,3 +351,22 @@ def test_csv_double_import_does_not_double_stats(client, db_session: Session):
         assert result["imported_count"] == 1
 
     assert _dispo_count(db_session, member.id, 0) == 1
+
+
+def test_get_poll_lists_participants(client, db_session: Session):
+    event, slots = _make_event_with_slots(db_session)
+    _make_member(db_session)
+    token = _open_poll(client, event.id)
+    reponses = [
+        {"creneau_id": slots[0].id, "statut": "yes"},
+        {"creneau_id": slots[1].id, "statut": "no"},
+    ]
+    client.post(f"/api/public/polls/{token}", json={"nom": "Marie Durand", "reponses": reponses})
+    client.post(f"/api/public/polls/{token}", json={"nom": "Zorglub Inconnu", "reponses": reponses})
+
+    data = client.get(f"/api/public/polls/{token}").json()
+    assert [p["nom"] for p in data["participants"]] == ["Marie Durand", "Zorglub Inconnu"]
+    for p in data["participants"]:
+        assert sorted((r["creneau_id"], r["statut"]) for r in p["reponses"]) == sorted(
+            (r["creneau_id"], r["statut"]) for r in reponses
+        )

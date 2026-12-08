@@ -61,6 +61,7 @@ def get_poll(token: str, db: Session = Depends(get_db)):
         ouvert=ouvert,
         raison_fermeture=raison,
         slots=slots,
+        participants=public_poll.list_participants(db, event.id),
     )
 
 

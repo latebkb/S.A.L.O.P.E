@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..models.models import Event, Member, PendingSubmission, Slot
+from ..models.models import Availability, Event, Member, PendingSubmission, Slot
 from .csv_import import (
     _build_alias_map,
     _fuzzy_candidates,
@@ -150,6 +150,24 @@ def submit(db: Session, event: Event, nom: str, reponses: List[dict]) -> str:
             row.updated_at = datetime.now()
             db.commit()
     return "pending"
+
+
+def list_participants(db: Session, event_id: int) -> List[dict]:
+    """Réponses déjà données, membres reconnus + soumissions en attente, triées par nom."""
+    par_membre: dict = {}
+    rows = (
+        db.query(Availability, Member)
+        .join(Member, Member.id == Availability.membre_id)
+        .filter(Availability.evenement_id == event_id)
+    )
+    for a, m in rows:
+        p = par_membre.setdefault(m.id, {"nom": f"{m.prenom} {m.nom}", "reponses": []})
+        p["reponses"].append({"creneau_id": a.creneau_id, "statut": a.statut.value})
+    pending = [
+        {"nom": p.nom_saisi, "reponses": p.reponses}
+        for p in db.query(PendingSubmission).filter(PendingSubmission.evenement_id == event_id)
+    ]
+    return sorted([*par_membre.values(), *pending], key=lambda p: p["nom"].lower())
 
 
 def list_pending(db: Session, event_id: int) -> List[dict]:
