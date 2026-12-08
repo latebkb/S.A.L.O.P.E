@@ -13,16 +13,23 @@ Everything else is soft, expressed as weighted penalties in the objective:
   P_medium_pause  — gap of 2 slots                         (weight 150)
   P_small_pause   — gap of 1 slot (2h actual pause)        (weight 60)
   P_triple        — 3 consecutive slots                    (weight 500)
-  P_quota_3rd_h   — 3rd hour: bureau 80, non-bureau 300
-  P_quota_4th_h   — 4th hour and beyond                    (weight 600)
+  P_quota_3rd_h   — 3rd hour: bureau 300, non-bureau 450
+  P_quota_4th_h+  — k-th hour (k ≥ 4): 3rd + 600 + 300×(k−4), increasing, so
+                    load is spread instead of stacked on one person
   P_imbalance     — difference between max and min hours   (weight 300)
   P_maybe         — member placed on a "maybe" slot        (weight 30)
-  P_equite        — member has staffed more than the least-staffed eligible
-                    member on past events of the same type (weight 8 per
-                    delta point, capped at 10, per assigned hour)
-  P_respo_rotation— respo candidate with more cumulated respo shifts than the
-                    least-served candidate (weight 15 per delta point, capped
-                    at 10, per respo slot)
+  P_equite        — per assigned hour, member's past staffing RATE (hours
+                    staffed / hours available, same event type) scaled 0..10
+                    between the lowest and highest rate among eligible
+                    members (weight 25 per point → max 250/h, below the
+                    cheapest 3rd hour: fairness across events never makes
+                    someone work 3h while an available member does 0h)
+  P_respo_rotation— per respo slot, cumulated respo shifts scaled 0..10
+                    between the least- and most-served candidates (weight 15
+                    per point → max 150 < 400 singleton)
+  Échelles relatives à l'étendue : un écart qui grandit au fil de la saison
+  ne sature jamais (l'ancien plafond à 10 points mettait tous les anciens à
+  égalité dès que l'écart dépassait 10 h, et l'équité ne départageait plus).
   R_consecutive   — reward for consecutive pairs            (weight −15)
 
 Shifts custom (ex. entrée) : postes parallèles au bar sur un créneau existant,
@@ -39,7 +46,9 @@ Two entry points:
   generate_schedule  — solves once and persists the auto assignments.
   generate_proposals — solves up to N times without writing anything; each
                        new solution must differ from the previous ones by a
-                       Hamming distance ≥ 3 on the assignment cells.
+                       Hamming distance ≥ 3 on the assignment cells, with a
+                       score at most PROPOSAL_TOLERANCE above the first one
+                       (fewer variants rather than worse ones).
 
 Warnings generated (same codes as before):
   W1 — no respo bar on a slot (soirée only)
@@ -78,9 +87,28 @@ from ..models.models import (
 
 BASE_QUOTA = 2  # hours before the over-quota penalties kick in
 
+# Écart de score toléré entre la meilleure proposition et ses variantes
+PROPOSAL_TOLERANCE = 400
+
 # Fairness weights (see module docstring)
-W_EQUITE, EQUITE_CAP = 8, 10
-W_ROTATION, ROTATION_CAP = 15, 10
+W_EQUITE, W_ROTATION = 25, 15
+FAIRNESS_SCALE = 10
+
+
+def _scaled(values: Dict[int, float]) -> Dict[int, int]:
+    """Ramène des valeurs sur 0..FAIRNESS_SCALE entre leur min et leur max."""
+    if not values:
+        return {}
+    lo, hi = min(values.values()), max(values.values())
+    if hi <= lo:
+        return {k: 0 for k in values}
+    return {k: round(FAIRNESS_SCALE * (v - lo) / (hi - lo)) for k, v in values.items()}
+
+
+def _staffing_rate(staffe: int, dispo: int) -> float:
+    """Heures staffées / heures dispo. Dispo jamais < staffé (imports historiques
+    sans dispos) ; aucun historique = 0, donc prioritaire."""
+    return staffe / max(dispo, staffe) if staffe else 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -113,6 +141,7 @@ class _Context:
     member_map: Dict[int, Member]
     avail: Dict[Tuple[int, int], str]          # (member_id, slot_idx) -> statut
     total_fois_staffe: Dict[int, int]          # per member, same event type
+    total_fois_dispo: Dict[int, int]           # per member, same event type
     affinity_set: Set[Tuple[int, int]]         # bidirectional
     respo_order: Dict[int, int]                # member_id -> ordre
     manual: Dict[Tuple[int, int], Tuple[str, Optional[int]]]
@@ -167,11 +196,15 @@ def _load_context(
 
     # Historical stats (same event type) — feeds P_equite
     total_fois_staffe: Dict[int, int] = {m.id: 0 for m in all_members}
+    total_fois_dispo: Dict[int, int] = {m.id: 0 for m in all_members}
     for stat in db.query(StatsMemberHeureRelative).filter(
         StatsMemberHeureRelative.type_evenement == event.type
     ).all():
         total_fois_staffe[stat.membre_id] = (
             total_fois_staffe.get(stat.membre_id, 0) + stat.fois_staffe
+        )
+        total_fois_dispo[stat.membre_id] = (
+            total_fois_dispo.get(stat.membre_id, 0) + stat.fois_disponible
         )
 
     # Affinity pairs (bidirectional)
@@ -228,6 +261,7 @@ def _load_context(
         member_map=member_map,
         avail=avail,
         total_fois_staffe=total_fois_staffe,
+        total_fois_dispo=total_fois_dispo,
         affinity_set=affinity_set,
         respo_order=respo_order,
         manual=manual,
@@ -248,6 +282,7 @@ def _solve(
     max_time: float = 15.0,
     seed: Optional[int] = None,
     forbidden: Sequence[Set[Tuple[int, int]]] = (),
+    max_score: Optional[int] = None,
 ) -> Optional[_Solution]:
     """
     Build and solve the CP-SAT model. Pure function: no DB access, no writes.
@@ -255,6 +290,8 @@ def _solve(
     forbidden: cell sets ((member_idx, col) at 1, see _Solution.cells) of
     previously found solutions; each new solution must differ by a Hamming
     distance ≥ 3.
+    max_score: upper bound on the objective (alternatives must stay close to
+    the best one instead of degrading to satisfy the distance).
     Returns None if no feasible solution is found.
     """
     event = ctx.event
@@ -285,6 +322,9 @@ def _solve(
         [model.new_bool_var(f"y_{i}_{k}") for k in range(K)]
         for i in range(M)
     ]
+    def cell_var(i: int, c: int) -> cp_model.IntVar:
+        return x[i][c] if c < n else y[i][c - n]
+
     # w[i][s] = 1 if member i works (any post) on slot s
     w: List[List[cp_model.LinearExprT]] = [
         [x[i][s] + sum(y[i][k] for k in customs_at.get(s, [])) for s in range(n)]
@@ -294,23 +334,40 @@ def _solve(
         for s in customs_at:
             model.add(w[i][s] <= 1)  # bar OR one custom shift, never both
 
-    # Fix manual assignments
-    for (mid, s), (_, scid) in manual.items():
+    # Fix manual assignments. Les manuels de membres hors modèle (exclus)
+    # occupent quand même une place : comptés à part (ext_*).
+    def manual_col(s: int, scid: Optional[int]) -> int:
+        return n + custom_k[scid] if scid is not None and scid in custom_k else s
+
+    manual_count = [0] * (n + K)       # manuels par colonne (bar / custom)
+    ext_count = [0] * (n + K)          # dont membres hors modèle
+    ext_bureau = [False] * (n + K)
+    manual_respo_slot = [0] * n        # respos manuels par créneau (bar)
+    ext_respo_slot = [0] * n
+    manual_respo_member: Dict[int, int] = {}
+    for (mid, s), (atype, scid) in manual.items():
+        c = manual_col(s, scid)
+        manual_count[c] += 1
+        is_respo = atype == "respo_bar" and c < n
+        if is_respo:
+            manual_respo_slot[s] += 1
         if mid in member_idx:
             i = member_idx[mid]
-            if scid is not None and scid in custom_k:
-                model.add(y[i][custom_k[scid]] == 1)
-            else:
-                model.add(x[i][s] == 1)
+            model.add(cell_var(i, c) == 1)
+            if is_respo:
+                manual_respo_member[i] = manual_respo_member.get(i, 0) + 1
+        else:
+            ext_count[c] += 1
+            m = ctx.member_map.get(mid)
+            ext_bureau[c] |= bool(m and m.roles and "bureau" in m.roles)
+            if is_respo:
+                ext_respo_slot[s] += 1
 
     # Fix unavailable slots (avail == "no" and not manual)
     for i, m in enumerate(eligible_members):
         for s in range(n):
             if avail.get((m.id, s), "no") == "no" and (m.id, s) not in manual:
                 model.add(w[i][s] == 0)
-
-    def cell_var(i: int, c: int) -> cp_model.IntVar:
-        return x[i][c] if c < n else y[i][c - n]
 
     # Exclude previously found solutions (Hamming distance ≥ 3 on cells)
     for prev in forbidden:
@@ -327,24 +384,18 @@ def _solve(
     penalties: List[cp_model.LinearExprT] = []
 
     # --- P_understaffed & P_overstaffed (R6) ---
-    # Soft understaffing (no members available → can't do better)
-    # Hard overstaffing (never exceed max_personnes)
-    for s in range(n):
-        assigned_on_s = [x[i][s] for i in range(M)]
-        # Hard: never exceed max_personnes
-        model.add(sum(assigned_on_s) <= slots[s].max_personnes)
-        # Soft: penalise falling short
-        shortage = model.new_int_var(0, slots[s].max_personnes, f"shortage_{s}")
-        model.add(shortage == slots[s].max_personnes - sum(assigned_on_s))
-        penalties.append(10000 * shortage)
-
-    # Custom shifts: same hard cap, lighter shortage so the bar fills first
-    for k, (sc, _) in enumerate(customs):
-        assigned_on_k = [y[i][k] for i in range(M)]
-        model.add(sum(assigned_on_k) <= sc.max_personnes)
-        shortage = model.new_int_var(0, sc.max_personnes, f"c_shortage_{k}")
-        model.add(shortage == sc.max_personnes - sum(assigned_on_k))
-        penalties.append(3000 * shortage)
+    # Hard: never exceed the max — unless the manual assignments alone already
+    # do (max lowered afterwards, extra drag & drop): then no auto on top, and
+    # the model stays feasible instead of failing entirely.
+    # Soft: penalise falling short (10000 per place on the bar, 3000 on a
+    # custom shift so the bar fills first).
+    caps = [sl.max_personnes for sl in slots] + [sc.max_personnes for sc, _ in customs]
+    for c in range(n + K):
+        on_c = sum(cell_var(i, c) for i in range(M)) + ext_count[c]
+        model.add(on_c <= max(caps[c], manual_count[c]))
+        shortage = model.new_int_var(0, caps[c], f"shortage_{c}")
+        model.add(shortage >= caps[c] - on_c)
+        penalties.append((10000 if c < n else 3000) * shortage)
 
     # --- P_no_bureau (W3) — bar slots and custom shifts ---
     bureau_indices = [i for i, m in enumerate(eligible_members)
@@ -353,13 +404,13 @@ def _solve(
         no_bureau = model.new_bool_var(f"no_bureau_{c}")
         if bureau_indices:
             # no_bureau = 1 iff all bureau members are absent from column c
-            bureau_sum = sum(cell_var(i, c) for i in bureau_indices)
+            bureau_sum = sum(cell_var(i, c) for i in bureau_indices) + int(ext_bureau[c])
             # bureau_sum == 0 → no_bureau == 1
             # bureau_sum >= 1 → no_bureau == 0
             model.add(bureau_sum + no_bureau >= 1)
             model.add(bureau_sum <= len(bureau_indices) * (1 - no_bureau))
         else:
-            model.add(no_bureau == 1)
+            model.add(no_bureau == int(not ext_bureau[c]))
         penalties.append(500 * no_bureau)
 
     # --- P_no_respo (W1, soirée only) ---
@@ -372,32 +423,46 @@ def _solve(
             [model.new_bool_var(f"r_{i}_{s}") for s in range(n)]
             for i in range(M)
         ]
+        # Manual assignments fix the role too: a manual respo IS the slot's
+        # respo (whoever it is), a manual staff is not. Without this the
+        # solver ignored manual respos and named a second one.
+        manual_role: Dict[Tuple[int, int], bool] = {}
+        for (mid, s), (atype, scid) in manual.items():
+            if mid in member_idx and manual_col(s, scid) == s:
+                manual_role[(member_idx[mid], s)] = atype == "respo_bar"
         for i in range(M):
             for s in range(n):
                 model.add(r[i][s] <= x[i][s])
-                if i not in respo_candidates:
+                if (i, s) in manual_role:
+                    model.add(r[i][s] == int(manual_role[(i, s)]))
+                elif i not in respo_candidates:
                     model.add(r[i][s] == 0)
 
-        # At most 1 respo per slot
+        # At most 1 respo per slot (more only if set by hand)
         for s in range(n):
-            model.add(sum(r[i][s] for i in range(M)) <= 1)
+            model.add(
+                sum(r[i][s] for i in range(M)) + ext_respo_slot[s]
+                <= max(1, manual_respo_slot[s])
+            )
 
-        # At most 2h respo per member (one pair)
+        # At most 2h respo per member (one pair) — more only if set by hand
         for i in range(M):
-            model.add(sum(r[i][s] for s in range(n)) <= 2)
+            model.add(sum(r[i][s] for s in range(n)) <= max(2, manual_respo_member.get(i, 0)))
 
         # No gaps: r[i][s]=1 and r[i][s+2]=1 implies r[i][s+1]=1
-        # Prevents non-consecutive double respo (e.g. 04h + 06h without 05h)
+        # Prevents non-consecutive double respo (e.g. 04h + 06h without 05h),
+        # unless both ends were set by hand.
         for i in range(M):
             for s in range(n - 2):
+                if manual_role.get((i, s)) and manual_role.get((i, s + 2)):
+                    continue
                 model.add(r[i][s] + r[i][s + 2] <= 1 + r[i][s + 1])
 
         # Penalise uncovered slots (W1) — weight 800
         for s in range(n):
             no_respo = model.new_int_var(0, 1, f"no_respo_{s}")
-            respo_sum = sum(r[i][s] for i in range(M))
+            respo_sum = sum(r[i][s] for i in range(M)) + ext_respo_slot[s]
             model.add(respo_sum + no_respo >= 1)
-            model.add(respo_sum <= 1)
             penalties.append(800 * no_respo)
 
         # Penalise singleton respos (member covers only 1 slot instead of a 2h pair).
@@ -421,18 +486,13 @@ def _solve(
         # --- P_respo_rotation: favour candidates with the fewest cumulated
         # respo shifts. Max 15×10=150 per slot < 400 (singleton) < 800
         # (uncovered): rotation never degrades coverage.
-        if respo_candidates:
-            min_respo = min(
-                (eligible_members[i].shifts_respo_bar_cumules or 0)
-                for i in respo_candidates
-            )
-            for i in respo_candidates:
-                cumul = eligible_members[i].shifts_respo_bar_cumules or 0
-                delta = min(cumul - min_respo, ROTATION_CAP)
-                if delta > 0:
-                    penalties.append(
-                        W_ROTATION * delta * sum(r[i][s] for s in range(n))
-                    )
+        rotation = _scaled({
+            i: eligible_members[i].shifts_respo_bar_cumules or 0
+            for i in respo_candidates
+        })
+        for i, delta in rotation.items():
+            if delta > 0:
+                penalties.append(W_ROTATION * delta * sum(r[i][s] for s in range(n)))
     else:
         r = None
 
@@ -488,23 +548,25 @@ def _solve(
             penalties.append(500 * triple)  # last resort: strongly discouraged
 
     # --- P_quota_exceeded (W4) ---
-    # Progressive penalty:
-    #   3rd hour (1st excess): bureau=80, non-bureau=300  → bureau preferred for first extension
-    #   4th hour and beyond  : 600 for everyone           → strongly discourages stacking on one person
+    # Coût marginal croissant de chaque heure au-delà de BASE_QUOTA :
+    #   3e heure  : bureau 300, non-bureau 450 (bureau préféré pour prolonger ;
+    #               tous deux au-dessus du poids d'équité max, 250/h)
+    #   k-ième (k ≥ 4) : 3e + 600 + 300 × (k − 4) → 4e 1050, 5e 1350, 6e 1650…
+    # Convexe : deux charges moyennes coûtent toujours moins qu'une grosse et
+    # une petite (avec un coût linéaire, 7 h + 4 h valait 6 h + 5 h et le
+    # solveur ne rééquilibrait pas les grosses soirées).
     bureau_set = set(bureau_indices)
     for i in range(M):
         hours = sum(w[i][s] for s in range(n))
-        excess = model.new_int_var(0, n, f"excess_{i}")
-        model.add(excess >= hours - BASE_QUOTA)
-        model.add(excess >= 0)
-        # First extra hour (3rd): cheap for bureau, expensive for non-bureau
-        weight_first = 80 if i in bureau_set else 300
-        penalties.append(weight_first * excess)
-        # Additional extra hours (4th+): very expensive for everyone
-        excess_beyond1 = model.new_int_var(0, n, f"excess_b1_{i}")
-        model.add(excess_beyond1 >= excess - 1)
-        model.add(excess_beyond1 >= 0)
-        penalties.append(600 * excess_beyond1)
+        first = 300 if i in bureau_set else 450
+        extra = [model.new_bool_var(f"extra_{i}_{k}") for k in range(BASE_QUOTA + 1, n + 1)]
+        if not extra:
+            continue
+        # Coûts croissants : le solveur « allume » toujours les moins chères d'abord
+        model.add(sum(extra) >= hours - BASE_QUOTA)
+        for j, z in enumerate(extra):
+            cost = first if j == 0 else first + 600 + 300 * (j - 1)
+            penalties.append(cost * z)
 
     # --- P_imbalance ---
     hours_vars = []
@@ -512,13 +574,14 @@ def _solve(
         h = model.new_int_var(0, n, f"hours_{i}")
         model.add(h == sum(w[i][s] for s in range(n)))
         hours_vars.append(h)
-    max_h = model.new_int_var(0, n, "max_h")
-    min_h = model.new_int_var(0, n, "min_h")
-    model.add_max_equality(max_h, hours_vars)
-    model.add_min_equality(min_h, hours_vars)
-    imbalance = model.new_int_var(0, n, "imbalance")
-    model.add(imbalance == max_h - min_h)
-    penalties.append(300 * imbalance)
+    if hours_vars:  # personne de dispo : max/min d'une liste vide est infaisable
+        max_h = model.new_int_var(0, n, "max_h")
+        min_h = model.new_int_var(0, n, "min_h")
+        model.add_max_equality(max_h, hours_vars)
+        model.add_min_equality(min_h, hours_vars)
+        imbalance = model.new_int_var(0, n, "imbalance")
+        model.add(imbalance == max_h - min_h)
+        penalties.append(300 * imbalance)
 
     # --- P_maybe ---
     for i, m in enumerate(eligible_members):
@@ -526,21 +589,20 @@ def _solve(
             if avail.get((m.id, s), "no") == "maybe" and (m.id, s) not in manual:
                 penalties.append(30 * w[i][s])
 
-    # --- P_equite: favour members who have staffed less on past events of the
-    # same type. Tie-breaker scale (8×cap 10 = max 80/h): below the structural
-    # penalties, above the consecutive-pair reward.
-    if M:
-        min_staffe = min(
-            ctx.total_fois_staffe.get(m.id, 0) for m in eligible_members
+    # --- P_equite: favour members with the lowest past staffing rate on the
+    # same event type. Max 25×10 = 250/h: below the 3rd-hour penalties (300 /
+    # 450), no_bureau and triple (500), so fairness never stretches anyone's
+    # evening nor breaks the structure; it outweighs pauses, maybe and the
+    # consecutive-pair reward.
+    equite = _scaled({
+        i: _staffing_rate(
+            ctx.total_fois_staffe.get(m.id, 0), ctx.total_fois_dispo.get(m.id, 0)
         )
-        for i, m in enumerate(eligible_members):
-            delta = min(
-                ctx.total_fois_staffe.get(m.id, 0) - min_staffe, EQUITE_CAP
-            )
-            if delta > 0:
-                penalties.append(
-                    W_EQUITE * delta * sum(w[i][s] for s in range(n))
-                )
+        for i, m in enumerate(eligible_members)
+    })
+    for i, delta in equite.items():
+        if delta > 0:
+            penalties.append(W_EQUITE * delta * sum(w[i][s] for s in range(n)))
 
     # --- P_no_2h_block: prefer adjacent placements (soft R4) ---
     # Reward consecutive pairs: subtract penalty for each consecutive pair
@@ -555,7 +617,10 @@ def _solve(
     # ------------------------------------------------------------------
     # Objective: minimise total penalty
     # ------------------------------------------------------------------
-    model.minimize(sum(penalties))
+    objective = sum(penalties)
+    if max_score is not None:
+        model.add(objective <= max_score)
+    model.minimize(objective)
 
     # ------------------------------------------------------------------
     # Solve
@@ -718,11 +783,19 @@ def generate_proposals(
 
     proposals: List[dict] = []
     forbidden: List[Set[Tuple[int, int]]] = []
+    max_score: Optional[int] = None
 
     for k in range(count):
-        solution = _solve(ctx, max_time=6.0, seed=1000 + k, forbidden=forbidden)
+        solution = _solve(
+            ctx, max_time=6.0, seed=1000 + k, forbidden=forbidden, max_score=max_score
+        )
         if solution is None:
             break
+        if max_score is None:
+            # Les variantes ne peuvent pas laisser une place vide (10000), ni un
+            # créneau sans respo (800) ou sans bureau (500) de plus que la
+            # première : seulement des écarts de confort.
+            max_score = solution.score + PROPOSAL_TOLERANCE
 
         flat: List[dict] = []
         for slot_idx, slot in enumerate(ctx.slots):

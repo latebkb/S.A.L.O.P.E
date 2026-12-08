@@ -6,22 +6,26 @@
 
   .tap-target { width: 40px !important; height: 40px !important; }
 
-  /* Formulaire public /dispo : heure au-dessus, 3 boutons pleine largeur */
-  .poll-card { padding: 20px 14px !important; }
-  .poll-slot { flex-wrap: wrap; }
-  .poll-choices {
-    margin-left: 0 !important;
-    width: 100%;
-    display: grid !important;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 6px !important;
-  }
+  /* Formulaire public /dispo : en-tête resserré pour laisser la hauteur à la liste */
+  .poll-page { padding: 10px 8px !important; }
+  .poll-brand { margin-bottom: 8px !important; }
+  .poll-brand img { width: 28px !important; height: 28px !important; }
+  .poll-card { padding: 14px 12px !important; }
+  .poll-title { font-size: 18px !important; margin-bottom: 0 !important; }
+  .poll-date { margin-bottom: 10px !important; }
+  .poll-form { gap: 12px !important; }
+  .poll-dispos-label { display: none !important; }
+  .poll-setall { margin-left: 0 !important; width: 100%; }
+  .poll-setall button { flex: 1; white-space: nowrap; }
+  .poll-slot { padding: 10px 12px !important; gap: 8px !important; }
+  .poll-time { font-size: 15px !important; }
+  .poll-stats { flex-direction: row !important; gap: 10px !important; }
+  .poll-note { display: none; }
   .poll-choices button {
-    justify-content: center;
-    padding: 10px 4px !important;
+    padding: 8px 4px !important;
     font-size: 13px !important;
   }
-  .poll-setall button { padding: 8px 10px !important; }
+  .poll-setall button { padding: 7px 10px !important; }
 
   /* En-tête d'un événement : titre puis actions en dessous */
   .event-header { flex-direction: column; }

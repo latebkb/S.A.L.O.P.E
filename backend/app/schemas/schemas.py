@@ -439,6 +439,11 @@ class PublicSlotOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class PublicParticipant(BaseModel):
+    nom: str
+    reponses: List["PublicReponse"]
+
+
 class PublicPollInfo(BaseModel):
     event_nom: str
     event_date: datetime
@@ -446,6 +451,8 @@ class PublicPollInfo(BaseModel):
     ouvert: bool
     raison_fermeture: Optional[str] = None  # "closed" | "deadline"
     slots: List[PublicSlotOut]
+    # Réponses déjà données (comme Strawpoll) : visibles par qui a le lien
+    participants: List[PublicParticipant] = []
 
 
 class PublicReponse(BaseModel):

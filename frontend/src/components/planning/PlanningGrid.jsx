@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
-import { IconPlus, IconUserPlus, IconArrowBackUp, IconTrash } from '@tabler/icons-react'
+import { IconPlus, IconUserPlus, IconArrowBackUp, IconTrash, IconSortAscending, IconGripVertical } from '@tabler/icons-react'
 import { eventsApi } from '../../api/events.js'
 import PlanningLegend from './PlanningLegend.jsx'
 import '../../styles/planning.css'
@@ -30,6 +30,9 @@ export default function PlanningGrid({
   const [extraMemberIds, setExtraMemberIds] = useState(new Set())
   const [addOpen, setAddOpen] = useState(false)
   const [dragging, setDragging] = useState(null) // { asgnId, memberId, fromSlotId, type }
+  const [rowOrder, setRowOrder] = useState(null) // ids membres, ordre manuel (non persisté)
+  const [dragRow, setDragRow] = useState(null) // id membre de la ligne déplacée
+  const [dropRow, setDropRow] = useState(null) // id membre de la ligne survolée
   const popupRef = useRef(null)
   const addRef = useRef(null)
 
@@ -99,6 +102,10 @@ export default function PlanningGrid({
     .sort((a, b) =>
       (availableIds.has(b.id) - availableIds.has(a.id)) || a.nom.localeCompare(b.nom)
     )
+  if (rowOrder) {
+    const pos = new Map(rowOrder.map((id, i) => [id, i]))
+    visibleMembers.sort((a, b) => (pos.get(a.id) ?? Infinity) - (pos.get(b.id) ?? Infinity))
+  }
   const visibleIds = new Set(visibleMembers.map((m) => m.id))
   const addableMembers = members
     .filter((m) => !visibleIds.has(m.id))
@@ -120,6 +127,38 @@ export default function PlanningGrid({
     memberHours[a.membre_id] = (memberHours[a.membre_id] || 0) + 1
   }
   const fmtHours = (h) => (h ? `${h} h` : '—')
+
+  // Même ordre que l'export PNG (export_img.py) : premier créneau, dernier créneau, nom, prénom
+  const sortByStaffHour = () => {
+    const idx = Object.fromEntries(slots.map((s, i) => [s.id, i]))
+    const span = {}
+    for (const a of assignments) {
+      const i = idx[a.creneau_id]
+      if (i == null) continue
+      const [lo, hi] = span[a.membre_id] ?? [i, i]
+      span[a.membre_id] = [Math.min(lo, i), Math.max(hi, i)]
+    }
+    const none = [slots.length, slots.length]
+    const sorted = [...visibleMembers].sort((a, b) => {
+      const [la, ha] = span[a.id] ?? none
+      const [lb, hb] = span[b.id] ?? none
+      return la - lb || ha - hb || a.nom.localeCompare(b.nom) || a.prenom.localeCompare(b.prenom)
+    })
+    setRowOrder(sorted.map((m) => m.id))
+  }
+
+  const handleRowDrop = (targetId) => {
+    const from = dragRow
+    setDragRow(null)
+    setDropRow(null)
+    if (from == null || from === targetId) return
+    const ids = visibleMembers.map((m) => m.id).filter((id) => id !== from)
+    ids.splice(ids.indexOf(targetId), 0, from)
+    setRowOrder(ids)
+  }
+
+  // Grosses soirées (ex. 22h–8h) : cases resserrées pour tout voir sans scroller
+  const compact = slots.length > 6
 
   const fmtTime = (dt) =>
     new Date(dt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', hour12: false })
@@ -313,14 +352,14 @@ export default function PlanningGrid({
     <div>
       <div className="planning-wrapper">
         <div style={{ overflowX: 'auto' }}>
-          <table className="planning-table">
+          <table className={`planning-table planning-grid${compact ? ' compact' : ''}`}>
             <thead>
               <tr>
                 <th>Membre</th>
                 {slots.map((s) => (
                   <th key={s.id} className={highlight?.slotId === s.id ? 'th-highlight' : ''}>
-                    <div style={{ fontFamily: 'DM Mono, monospace', fontSize: 15, fontWeight: 500 }}>
-                      {fmtTime(s.heure_debut)}–{fmtTime(s.heure_fin)}
+                    <div style={{ fontFamily: 'DM Mono, monospace', fontWeight: 500 }}>
+                      {compact ? <>{fmtTime(s.heure_debut)}<br />{fmtTime(s.heure_fin)}</> : <>{fmtTime(s.heure_debut)}–{fmtTime(s.heure_fin)}</>}
                     </div>
                   </th>
                 ))}
@@ -329,8 +368,27 @@ export default function PlanningGrid({
             </thead>
             <tbody>
               {visibleMembers.map((member) => (
-                <tr key={member.id}>
-                  <td>
+                <tr
+                  key={member.id}
+                  onDragOver={(e) => {
+                    if (dragRow == null) return
+                    e.preventDefault()
+                    if (dropRow !== member.id) setDropRow(member.id)
+                  }}
+                  onDrop={dragRow != null ? (e) => { e.preventDefault(); handleRowDrop(member.id) } : undefined}
+                  style={{
+                    opacity: dragRow === member.id ? 0.4 : 1,
+                    boxShadow: dropRow === member.id && dragRow !== member.id ? 'inset 0 2px 0 var(--accent)' : undefined,
+                  }}
+                >
+                  <td
+                    draggable
+                    onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; setDragRow(member.id) }}
+                    onDragEnd={() => { setDragRow(null); setDropRow(null) }}
+                    title="Glisser pour déplacer la ligne"
+                    style={{ cursor: 'grab' }}
+                  >
+                    <IconGripVertical size={12} stroke={1.5} color="var(--text-muted)" style={{ verticalAlign: 'middle', marginRight: 4 }} />
                     {member.prenom} {member.nom}
                     {member.roles?.includes('bureau') && (
                       <span className="bureau-dot" title="Bureau" />
@@ -471,6 +529,14 @@ export default function PlanningGrid({
       {/* Legend + actions */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '10px 14px 4px', flexWrap: 'wrap' }}>
         {addButton}
+        <button
+          onClick={sortByStaffHour}
+          title="Ranger les lignes par heure de staff, comme l'export PNG"
+          style={{ ...footerBtnStyle, color: 'var(--text-secondary)', border: '1px solid var(--border)', cursor: 'pointer' }}
+        >
+          <IconSortAscending size={13} stroke={1.5} />
+          Trier par heure
+        </button>
         {!disabled && (
           <div style={{ display: 'flex', gap: 8 }}>
             <button

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { publicApi } from '../api/publicClient.js'
-import { IconCheck, IconQuestionMark, IconX } from '@tabler/icons-react'
+import { IconCheck, IconChevronDown, IconQuestionMark, IconUsers, IconX } from '@tabler/icons-react'
 
 const STATUTS = [
   { value: 'yes', label: 'Dispo', icon: IconCheck, color: 'var(--green)', soft: 'var(--green-soft)' },
@@ -9,6 +9,7 @@ const STATUTS = [
   { value: 'no', label: 'Pas dispo', icon: IconX, color: 'var(--red)', soft: 'var(--red-soft)' },
 ]
 
+const PAGE_WIDTH = 760
 const NOM_KEY = 'salope_dispo_nom'
 // Réponses envoyées, mémorisées par événement (le token identifie l'événement)
 const reponsesKey = (token) => `salope_dispo_reponses_${token}`
@@ -54,6 +55,7 @@ export default function PublicPollPage() {
   const [error, setError] = useState('')
   const [result, setResult] = useState(null) // null | 'matched' | 'pending'
   const [prerempli, setPrerempli] = useState(false)
+  const [deplies, setDeplies] = useState(new Set()) // créneaux dont la liste des réponses est dépliée
 
   useEffect(() => {
     publicApi
@@ -79,6 +81,18 @@ export default function PublicPollPage() {
     return new Date(poll.event_date).toLocaleDateString('fr-FR', {
       weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
     })
+  }, [poll])
+
+  // Qui a déjà répondu quoi, par créneau : {creneau_id: {yes: [noms], maybe: [...], no: [...]}}
+  const dejaRepondu = useMemo(() => {
+    const parSlot = {}
+    for (const p of poll?.participants ?? []) {
+      for (const r of p.reponses) {
+        const g = (parSlot[r.creneau_id] ??= { yes: [], maybe: [], no: [] })
+        g[r.statut]?.push(p.nom)
+      }
+    }
+    return parSlot
   }, [poll])
 
   const fmtHour = (iso) =>
@@ -120,9 +134,9 @@ export default function PublicPollPage() {
   }
 
   const page = (children) => (
-    <div style={{ minHeight: '100vh', background: 'var(--bg-base)', display: 'flex', justifyContent: 'center', padding: '32px 16px' }}>
-      <div style={{ width: '100%', maxWidth: 480 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20 }}>
+    <div className="poll-page" style={{ height: '100dvh', background: 'var(--bg-base)', display: 'flex', justifyContent: 'center', padding: '24px 16px' }}>
+      <div style={{ width: '100%', maxWidth: PAGE_WIDTH, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+        <div className="poll-brand" style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20, flexShrink: 0 }}>
           <img src="/lateb_logo.svg" alt="LATEB" style={{ width: 42, height: 42, flexShrink: 0 }} />
           <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--text-primary)' }}>S.A.L.O.P.E</span>
         </div>
@@ -166,15 +180,15 @@ export default function PublicPollPage() {
   }
 
   return page(
-    <div className="poll-card" style={cardStyle}>
-      <h1 style={titleStyle}>{poll.event_nom}</h1>
-      <p style={{ ...mutedStyle, marginBottom: 18, textTransform: 'capitalize' }}>{eventDate}</p>
+    <div className="poll-card" style={{ ...cardStyle, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+      <h1 className="poll-title" style={titleStyle}>{poll.event_nom}</h1>
+      <p className="poll-date" style={{ ...mutedStyle, marginBottom: 18, textTransform: 'capitalize' }}>{eventDate}</p>
 
       {!poll.ouvert && (
         <div style={bannerStyle}>{CLOSED_MESSAGES[poll.raison_fermeture] || CLOSED_MESSAGES.closed}</div>
       )}
 
-      <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <form className="poll-form" onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 20, minHeight: 0 }}>
         <div>
           <label style={labelStyle}>Prénom Nom</label>
           <input
@@ -189,9 +203,9 @@ export default function PublicPollPage() {
           />
         </div>
 
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
-            <label style={{ ...labelStyle, marginBottom: 0 }}>Mes disponibilités</label>
+        <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 10 }}>
+            <label className="poll-dispos-label" style={{ ...labelStyle, marginBottom: 0 }}>Mes disponibilités</label>
             <div className="poll-setall" style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
               {[
                 { value: 'yes', label: 'Dispo partout' },
@@ -203,7 +217,7 @@ export default function PublicPollPage() {
                   disabled={!poll.ouvert}
                   onClick={() => setAll(value)}
                   style={{
-                    padding: '4px 8px', fontSize: 11.5, borderRadius: 'var(--radius-sm)',
+                    padding: '6px 10px', fontSize: 12.5, borderRadius: 'var(--radius-sm)',
                     fontFamily: "'DM Sans', sans-serif",
                     cursor: poll.ouvert ? 'pointer' : 'not-allowed',
                     background: 'transparent',
@@ -217,53 +231,120 @@ export default function PublicPollPage() {
             </div>
           </div>
           {prerempli && (
-            <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 6 }}>
+            <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 10 }}>
               Tes réponses précédentes ont été pré-remplies depuis cet appareil.
             </p>
           )}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {poll.slots.map((slot) => (
-              <div
-                key={slot.id}
-                className="poll-slot"
-                style={{
-                  display: 'flex', alignItems: 'center', gap: 8,
-                  background: 'var(--bg-elevated)', border: '1px solid var(--border)',
-                  borderRadius: 'var(--radius-sm)', padding: '8px 10px',
-                }}
-              >
-                <span style={{ fontSize: 13, fontFamily: 'DM Mono, monospace', color: 'var(--text-primary)', minWidth: 96 }}>
-                  {fmtHour(slot.heure_debut)} – {fmtHour(slot.heure_fin)}
-                </span>
-                <div className="poll-choices" style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
-                  {STATUTS.map(({ value, label, icon: Icon, color, soft }) => {
-                    const active = reponses[slot.id] === value
-                    return (
-                      <button
-                        key={value}
-                        type="button"
-                        disabled={!poll.ouvert}
-                        onClick={() => setReponses((r) => ({ ...r, [slot.id]: value }))}
-                        title={label}
-                        style={{
-                          display: 'inline-flex', alignItems: 'center', gap: 4,
-                          padding: '5px 9px', fontSize: 12, borderRadius: 'var(--radius-sm)',
-                          fontFamily: "'DM Sans', sans-serif",
-                          cursor: poll.ouvert ? 'pointer' : 'not-allowed',
-                          background: active ? soft : 'transparent',
-                          color: active ? color : 'var(--text-muted)',
-                          border: `1px solid ${active ? color : 'var(--border)'}`,
-                          transition: 'all 100ms ease',
-                        }}
-                      >
-                        <Icon size={13} stroke={2} />
-                        {label}
-                      </button>
-                    )
-                  })}
+          {/* Seule zone qui défile ; le padding laisse voir le contour de focus */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, overflowY: 'auto', minHeight: 0, padding: 2, paddingRight: 6, margin: -2 }}>
+            {poll.slots.map((slot) => {
+              const groupes = dejaRepondu[slot.id]
+              const total = groupes ? groupes.yes.length + groupes.maybe.length + groupes.no.length : 0
+              const ouvert = deplies.has(slot.id)
+              const choix = STATUTS.find((s) => s.value === reponses[slot.id])
+              const basculer = () => total > 0 && setDeplies((d) => {
+                const n = new Set(d)
+                n.has(slot.id) ? n.delete(slot.id) : n.add(slot.id)
+                return n
+              })
+              return (
+                <div
+                  key={slot.id}
+                  className="poll-slot"
+                  onClick={basculer}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
+                    e.preventDefault()
+                    basculer()
+                  }}
+                  tabIndex={total > 0 ? 0 : undefined}
+                  aria-expanded={total > 0 ? ouvert : undefined}
+                  style={{
+                    display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '12px 20px',
+                    background: 'var(--bg-elevated)', border: '1px solid var(--border)',
+                    // Liseré gauche à la couleur de la réponse choisie : on voit d'un coup d'œil ce qui reste
+                    borderLeft: `3px solid ${choix ? choix.color : 'var(--border-mid)'}`,
+                    borderRadius: 'var(--radius-md)', padding: '14px 16px',
+                    cursor: total > 0 ? 'pointer' : 'default',
+                  }}
+                >
+                  <div style={{ flex: '1 1 200px', display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <div className="poll-time" style={{ fontSize: 16, fontWeight: 600, color: 'var(--text-primary)', fontVariantNumeric: 'tabular-nums' }}>
+                      {fmtHour(slot.heure_debut)} – {fmtHour(slot.heure_fin)}
+                    </div>
+                    {total > 0 && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: 'auto' }}>
+                        {/* Réponses déjà données, empilées comme sur Strawpoll */}
+                        <IconUsers size={16} stroke={1.75} color="var(--text-muted)" />
+                        <div className="poll-stats" style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                          {STATUTS.map(({ value, label, icon: Icon, color }) => (
+                            <span key={value} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, lineHeight: 1.2, color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
+                              <Icon size={12} stroke={2.25} color={color} aria-label={label} />
+                              {groupes[value].length}
+                            </span>
+                          ))}
+                        </div>
+                        <IconChevronDown
+                          size={14} stroke={2} color="var(--text-muted)"
+                          style={{ transform: ouvert ? 'rotate(180deg)' : 'none', transition: 'transform 150ms ease', flexShrink: 0 }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                  <div className="poll-choices" onClick={(e) => e.stopPropagation()} style={{ flex: '1 1 360px', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+                    {STATUTS.map(({ value, label, icon: Icon, color, soft }) => {
+                      const active = reponses[slot.id] === value
+                      return (
+                        <button
+                          key={value}
+                          type="button"
+                          disabled={!poll.ouvert}
+                          onClick={() => setReponses((r) => ({ ...r, [slot.id]: value }))}
+                          aria-pressed={active}
+                          style={{
+                            display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5,
+                            padding: '9px 8px', fontSize: 13.5, borderRadius: 'var(--radius-sm)',
+                            fontFamily: "'DM Sans', sans-serif", fontWeight: active ? 600 : 400,
+                            cursor: poll.ouvert ? 'pointer' : 'not-allowed',
+                            background: active ? soft : 'transparent',
+                            color: active ? color : 'var(--text-muted)',
+                            border: `1px solid ${active ? color : 'var(--border)'}`,
+                            transition: 'all 100ms ease',
+                          }}
+                        >
+                          <Icon size={14} stroke={2} />
+                          {label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  {ouvert && (
+                    <div style={{
+                      flexBasis: '100%', display: 'flex', flexDirection: 'column', gap: 10,
+                      borderTop: '1px solid var(--border)', paddingTop: 12,
+                    }}>
+                      {STATUTS.filter(({ value }) => groupes[value].length > 0).map(({ value, label, color, soft }) => (
+                        <div key={value}>
+                          <div style={{ fontSize: 12.5, fontWeight: 600, color, marginBottom: 6 }}>
+                            {label} ({groupes[value].length})
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                            {groupes[value].map((n) => (
+                              <span key={n} style={{
+                                fontSize: 13, padding: '3px 10px', borderRadius: 999,
+                                background: soft, color: 'var(--text-primary)',
+                              }}>
+                                {n}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         </div>
 
@@ -273,35 +354,29 @@ export default function PublicPollPage() {
           </div>
         )}
 
-        {/* Barre d'envoi collée en bas de l'écran : pas besoin de défiler jusqu'au bout */}
-        <div style={{
-          position: 'sticky', bottom: 0, padding: '10px 0',
-          background: 'var(--bg-surface)', borderTop: '1px solid var(--border)',
-          display: 'flex', flexDirection: 'column', gap: 6,
-        }}>
-        {poll.ouvert && nbSansReponse > 0 && (
-          <p style={{ fontSize: 12, color: 'var(--text-muted)', textAlign: 'center' }}>
-            {nbSansReponse === poll.slots.length
-              ? 'Indique ta disponibilité pour chaque créneau.'
-              : `Encore ${nbSansReponse} créneau${nbSansReponse > 1 ? 'x' : ''} sans réponse.`}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {poll.ouvert && nbSansReponse > 0 && (
+            <p style={{ fontSize: 13, color: 'var(--text-muted)', textAlign: 'center' }}>
+              {nbSansReponse === poll.slots.length
+                ? 'Indique ta disponibilité pour chaque créneau.'
+                : `Encore ${nbSansReponse} créneau${nbSansReponse > 1 ? 'x' : ''} sans réponse.`}
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={cannotSubmit}
+            style={{
+              ...primaryBtnStyle,
+              cursor: cannotSubmit ? 'not-allowed' : 'pointer',
+              opacity: cannotSubmit ? 0.55 : 1,
+            }}
+          >
+            {busy ? 'Envoi…' : 'Envoyer mes disponibilités'}
+          </button>
+          <p className="poll-note" style={{ fontSize: 12, color: 'var(--text-muted)', textAlign: 'center' }}>
+            Déjà répondu ? Re-soumettre avec le même nom remplace tes réponses.
           </p>
-        )}
-
-        <button
-          type="submit"
-          disabled={cannotSubmit}
-          style={{
-            ...primaryBtnStyle,
-            cursor: cannotSubmit ? 'not-allowed' : 'pointer',
-            opacity: cannotSubmit ? 0.55 : 1,
-          }}
-        >
-          {busy ? 'Envoi…' : 'Envoyer mes disponibilités'}
-        </button>
         </div>
-        <p style={{ fontSize: 11.5, color: 'var(--text-muted)', textAlign: 'center', marginTop: -6 }}>
-          Déjà répondu ? Re-soumettre avec le même nom remplace tes réponses.
-        </p>
       </form>
     </div>
   )
@@ -311,11 +386,11 @@ const cardStyle = {
   background: 'var(--bg-surface)',
   border: '1px solid var(--border)',
   borderRadius: 'var(--radius-lg)',
-  padding: '28px 24px',
+  padding: '32px 28px',
 }
 
 const titleStyle = {
-  fontSize: 19,
+  fontSize: 22,
   fontWeight: 600,
   color: 'var(--text-primary)',
   marginBottom: 4,
@@ -348,8 +423,8 @@ const inputStyle = {
   background: 'var(--bg-elevated)',
   border: '1px solid var(--border-mid)',
   borderRadius: 'var(--radius-sm)',
-  padding: '8px 12px',
-  fontSize: 13,
+  padding: '10px 12px',
+  fontSize: 15,
   color: 'var(--text-primary)',
   outline: 'none',
   fontFamily: "'DM Sans', sans-serif",
@@ -360,8 +435,8 @@ const primaryBtnStyle = {
   color: '#fff',
   border: 'none',
   borderRadius: 'var(--radius-sm)',
-  padding: '10px 14px',
-  fontSize: 13,
+  padding: '12px 16px',
+  fontSize: 14,
   fontWeight: 500,
   fontFamily: "'DM Sans', sans-serif",
   transition: 'background 120ms ease',
